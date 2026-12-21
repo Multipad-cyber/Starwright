@@ -35,6 +35,8 @@ const REPO_URL = 'https://github.com/jsmith0475/Starwright';
 export const RECENT_DAYS = 6;
 
 export const RELEASES = [
+  { id: 'petrel-dual-cycle', date: '2026-12-21', title: 'Petrel: a jet and a rocket in one',
+    text: 'The Petrel Dual-Cycle Engine (Faster Than Sound) breathes air up to Mach 5 on jet fuel alone, then at a press of = carries on as a rocket through the same four bells, burning jet fuel with oxidiser. New Jet Fuel and Oxidiser Canisters hold the two, in separate tanks if you like, and every other engine and tank is unchanged.' },
   { id: 'capsule-cone-fit', date: '2026-12-21', title: 'A snug fit on capsules, and a whole Pressure Gauge',
     text: 'Parts on a capsule now lie at the angle of its cone as drawn (they were a few degrees too upright), stand straight on its skirt and neck, and turn to match when you slide them from one onto the other. The Pressure Gauge\'s dial is joined to its mounting plate again instead of floating in front of it.' },
   { id: 'surface-parts-flush', date: '2026-12-21', title: 'Parts lie flush on a capsule\'s cone',

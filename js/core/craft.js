@@ -11,7 +11,7 @@
 //  - outward(a) = (cos a, 0, -sin a)
 //  - stats(): `twr` is thrust / (startMass * body.surfaceG). For the FIRST stage that produces thrust it uses
 //    sea-level thrust (liftoff); for every later stage it uses vacuum thrust. `twrVac` / `twrAtm` give both.
-import { partDef, surfaceProfile, currentPartId, engineThrust, engineIsp, G0, PARTS, PROP_MIX, wantsInterstage, interstageMass } from './parts.js';
+import { partDef, surfaceProfile, currentPartId, engineThrust, engineIsp, engineNow, rocketMode, G0, PARTS, PROP_MIX, POOLED_MIX, wantsInterstage, interstageMass } from './parts.js';
 import { partActions, ACTION_GROUPS, liftArea, liftSlope } from './vessel.js';
 
 const TAU = Math.PI * 2;
@@ -886,7 +886,7 @@ export class Craft {
     const out = [];
     if (!control) return out;
     // `fuel` holds every liquid propellant tank: keyed by part id for fuel, by −id for xenon (ion engines)
-    const defs = new Map(), fuel = new Map(), solid = new Map();
+    const defs = new Map(), fuel = new Map(), solid = new Map(), liq = { jet: new Map(), ox: new Map() }, pools = new Map();
     // share of each engine's thrust that pushes along the craft's +Y: 1 unless it is flipped (−1) or tilted (cosine)
     const along = new Map();
     let alive = new Set();
@@ -898,14 +898,19 @@ export class Craft {
       if (d.res.xenon) fuel.set(-p.id, d.res.xenon);
       if (mixOf(d) > 0) fuel.set(p.id + 0.5, mixOf(d));      // key id + ½: methane and oxygen as one propellant
       if (d.res.solid) solid.set(p.id, d.res.solid);
+      if (d.res.jet) liq.jet.set(p.id, d.res.jet);
+      if (d.res.ox) liq.ox.set(p.id, d.res.ox);
     }
+    // a pooled mix (jet fuel and oxidiser from tanks of their own): one feed per section, keyed 'P' + section
+    const poolAvail = key => { const { ids, prop } = pools.get(key), mix = PROP_MIX[prop]; let a = Infinity; for (const k in mix) { let sum = 0; for (const id of ids) sum += liq[k].get(id) || 0; a = Math.min(a, sum / mix[k]); } return a > EPS ? a : 0; };
+    const poolTake = (key, kg) => { const { ids, prop } = pools.get(key), mix = PROP_MIX[prop]; for (const k in mix) { let sum = 0; for (const id of ids) sum += liq[k].get(id) || 0; if (!(sum > 0)) continue; const f = Math.min(1, kg * mix[k] / sum); for (const id of ids) { const v = liq[k].get(id); if (v) liq[k].set(id, v * (1 - f) < 1e-6 ? 0 : v * (1 - f)); } } };
     const ignited = new Set();
     const truss = this._trussKg();   // a truss goes where the part that carries it goes
     const massOf = () => {
       let m = 0;
       for (const id of alive) {
         const d = defs.get(id);
-        m += (truss.get(id) || 0) + d.mass * 1000 + resMass(d) - (d.res.fuel || 0) - (d.res.solid || 0) - (d.res.xenon || 0) - mixOf(d) + (fuel.get(id) || 0) + (fuel.get(-id) || 0) + (fuel.get(id + 0.5) || 0) + (solid.get(id) || 0);
+        m += (truss.get(id) || 0) + d.mass * 1000 + resMass(d) - (d.res.fuel || 0) - (d.res.solid || 0) - (d.res.xenon || 0) - (d.res.jet || 0) - (d.res.ox || 0) - mixOf(d) + (fuel.get(id) || 0) + (fuel.get(-id) || 0) + (fuel.get(id + 0.5) || 0) + (solid.get(id) || 0) + (liq.jet.get(id) || 0) + (liq.ox.get(id) || 0);
       }
       return m;
     };
@@ -935,10 +940,17 @@ export class Craft {
       for (const id of ignited) {
         if (!alive.has(id)) continue;
         const d = defs.get(id);
-        const mdot = d.engine.thrust * 1000 / (d.engine.ispVac * G0);
-        if (d.engine.type === 'jet') continue;           // air-breathers have range, not delta-v: see `jetThrust`
-        if (d.engine.type === 'solid') { if ((solid.get(id) || 0) > EPS) list.push({ id, def: d, mdot, tanks: null }); }
-        else { const tanks = (d.engine.type === 'ion' ? xenonBySec : d.engine.prop === 'methalox' ? mixBySec : tanksBySec).get(sec.get(id)); if (tanks) list.push({ id, def: d, mdot, tanks }); }
+        // a dual-cycle engine counts as the rocket it becomes (its air-breathing thrust is in `jetThrust`)
+        const rm = rocketMode(d), mode = rm >= 0 ? rm : 0, en = engineNow(d, mode), dual = rm >= 0;
+        const mdot = en.thrust * 1000 / (en.ispVac * G0);
+        if (en.type === 'jet') continue;           // air-breathers have range, not delta-v: see `jetThrust`
+        if (en.type === 'solid') { if ((solid.get(id) || 0) > EPS) list.push({ id, def: d, mdot, tanks: null }); }
+        else if (POOLED_MIX.has(en.prop)) {
+          const s = sec.get(id), key = 'P' + s + en.prop;
+          const ids = []; for (const q of alive) if (sec.get(q) === s) ids.push(q); pools.set(key, { ids, prop: en.prop });   // (sections change at staging)
+          if (poolAvail(key) > EPS) list.push({ id, def: d, mdot, tanks: [key], mode, dual });
+        }
+        else { const tanks = (en.type === 'ion' ? xenonBySec : en.prop === 'methalox' ? mixBySec : tanksBySec).get(sec.get(id)); if (tanks) list.push({ id, def: d, mdot, tanks, mode, dual }); }
       }
       return list;
     };
@@ -955,7 +967,8 @@ export class Craft {
       for (let guard = 0; guard < 10000; guard++) {
         const eng = burning();
         if (first) {
-          for (const e of eng) { const k = along.get(e.id); thrust += engineThrust(e.def, 0) * k; thrustAtm += engineThrust(e.def, pSea) * k; }
+          // (a dual-cycle engine leaves the pad breathing air: its sea-level thrust is the jet's, in `jetThrust`)
+          for (const e of eng) { const k = along.get(e.id); thrust += engineThrust(e.def, 0, e.mode) * k; if (!e.dual) thrustAtm += engineThrust(e.def, pSea, e.mode) * k; }
           thrust = Math.max(0, thrust); thrustAtm = Math.max(0, thrustAtm);
           first = false;
         }
@@ -968,12 +981,13 @@ export class Craft {
         let fVac = 0, fAtm = 0, mdot = 0, dt = Infinity;
         for (const e of eng) {
           const k = along.get(e.id);
-          fVac += engineThrust(e.def, 0) * k; fAtm += engineThrust(e.def, pSea) * k; mdot += e.mdot;
+          fVac += engineThrust(e.def, 0, e.mode) * k; fAtm += engineThrust(e.def, pSea, e.mode) * k; mdot += e.mdot;
           if (!e.tanks) { drain.set('s' + e.id, e.mdot); dt = Math.min(dt, solid.get(e.id) / e.mdot); }
           else for (const t of e.tanks) drain.set(t, (drain.get(t) || 0) + e.mdot / e.tanks.length);
         }
-        for (const [key, rate] of drain) if (typeof key === 'number') dt = Math.min(dt, fuel.get(key) / rate);
+        for (const [key, rate] of drain) if (typeof key === 'number') dt = Math.min(dt, fuel.get(key) / rate); else if (key[0] === 'P') dt = Math.min(dt, poolAvail(key) / rate);
         for (const [key, rate] of drain) {
+          if (typeof key === 'string' && key[0] === 'P') { poolTake(key, rate * dt); continue; }
           const map = typeof key === 'number' ? fuel : solid, id = typeof key === 'number' ? key : +key.slice(1);
           const left = map.get(id) - rate * dt;
           map.set(id, left < 1e-6 ? 0 : left);
