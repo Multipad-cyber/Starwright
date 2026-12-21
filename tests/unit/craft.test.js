@@ -761,3 +761,39 @@ test('surface parts lie flush on a tapered part: placing, picking up and putting
   const f = new Craft(); const [r] = f.setRoot('tank_m200'); const [up] = f.attachStack('pod_acorn', r.id, 'bottom', { flip: true });
   near(f.surfaceSlope(up), -slope);
 });
+
+test('the move tool slides a surface part along a cone: it stays on the surface and stays flush', () => {
+  const c = new Craft();
+  const [pod] = c.setRoot('pod_acorn');                 // narrows upward: h 1.1, rBottom .625, rTop .32 (centre at y 0)
+  const slope = Math.atan2(0.625 - 0.32, 1.1), half = 0.12 / 2;
+  const surf = y => 0.625 + (0.32 - 0.625) * ((y + 0.55) / 1.1);
+  const parts = c.attachRadial('sci_thermo', pod.id, -0.2, 0.7, 3);   // three copies round the cone
+  const th = parts[0];
+  const axisDist = p => Math.hypot(p.pos.x - pod.pos.x, p.pos.z - pod.pos.z);
+  const mountY = p => p.pos.y - half * Math.sin(p.pitch || 0);
+  // up the cone: in by the narrowing of the surface, every copy, tilt unchanged
+  c.slideSubtree(th.id, 0.3);
+  for (const p of parts) {
+    near(mountY(p), 0.1, 1e-9);
+    near(axisDist(p), surf(0.1) + half * Math.cos(slope), 1e-9, 'on the surface at its new height');
+    near(p.pitch, slope);
+  }
+  // without the slide it would float off: a plain vertical move keeps the old distance
+  const before = axisDist(th);
+  c.moveSubtree(th.id, 0, -0.3, 0); c.moveSubtree(th.id, 0, 0.3, 0);
+  near(axisDist(th), before);
+  // sliding back undoes it exactly
+  c.slideSubtree(th.id, -0.3);
+  near(axisDist(th), surf(-0.2) + half * Math.cos(slope), 1e-12); near(mountY(th), -0.2, 1e-12);
+  // a sideways offset is kept: the part moves in along the same line through the axis
+  c.moveSubtree(th.id, Math.cos(0.7) * 0.05, 0, -Math.sin(0.7) * 0.05);
+  const off = axisDist(th) - surf(-0.2);
+  c.slideSubtree(th.id, 0.2);
+  near(axisDist(th) - surf(0), off, 1e-9);
+  // on a cylinder it is a plain vertical move
+  const t = new Craft(); const [tank] = t.setRoot('tank_m200');
+  const [s] = t.attachRadial('sci_thermo', tank.id, 0, 1.1);
+  const x0 = s.pos.x, z0 = s.pos.z, y0 = s.pos.y;
+  t.slideSubtree(s.id, 0.25);
+  near(s.pos.x, x0); near(s.pos.z, z0); near(s.pos.y, y0 + 0.25);
+});

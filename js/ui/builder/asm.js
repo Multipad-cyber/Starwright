@@ -141,6 +141,8 @@ export const attach = (craft, asm, specs) => craft.attachAssembly(asm, specs);
 export const reroot = (craft, partId) => craft.reroot(partId);
 /** Slides a part and its subtree by (dx, dy, dz) in craft coords; symmetric counterparts follow in their own frames. */
 export const moveSubtree = (craft, partId, dx, dy, dz) => craft.moveSubtree(partId, dx, dy, dz);
+/** Slides a part and its subtree up or down by dy; a part on the side of a cone follows its surface in and out. */
+export const slideSubtree = (craft, partId, dy) => craft.slideSubtree(partId, dy);
 /** Turns a part and its subtree about its own axis (surface parts: about the parent's axis) by `ang` radians. */
 export const rotateSubtree = (craft, partId, ang) => craft.rotateSubtree(partId, ang);
 /** Tilts a childless surface part about its mount (pitch = dihedral, roll = incidence). */

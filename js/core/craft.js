@@ -504,6 +504,31 @@ export class Craft {
       for (const q of sub) { q.pos.x += v.x; q.pos.y += dy; q.pos.z += v.z; }
     });
   }
+  /**
+   * Slides a part and its subtree up or down by `dy` (the move tool's vertical arrow). A part mounted on the side of
+   * a tapered stack part (a capsule's cone) follows that surface: it moves in or out by the change of the surface
+   * radius at its mount point, so it stays on the cone instead of floating off it or sinking in. Its tilt needs no
+   * change: one stack part has one slope, so a part that lay flush still does. Anywhere else (a cylinder, a stack
+   * part) it is a plain vertical move. Sliding back by −dy undoes it exactly.
+   */
+  slideSubtree(partId, dy) {
+    const p = this.getPart(partId);
+    if (!p) return false;
+    const parent = p.node === 'radial' && p.parent !== null ? this.getPart(p.parent) : null;
+    let dx = 0, dz = 0;
+    if (parent && partDef(parent.type).attach.stack) {
+      const half = (partDef(p.type).rw || 0) / 2, my = p.pos.y - half * Math.sin(p.pitch || 0);   // the mount point's height
+      const dr = this.radiusAt(parent, my + dy) - this.radiusAt(parent, my);
+      if (dr) {
+        // outward from the parent's axis through the part (it may have been offset sideways), else along its yaw
+        let ux = p.pos.x - parent.pos.x, uz = p.pos.z - parent.pos.z;
+        const l = Math.hypot(ux, uz);
+        if (l > 1e-9) { ux /= l; uz /= l; } else ({ x: ux, z: uz } = outward(p.rot));
+        dx = ux * dr; dz = uz * dr;
+      }
+    }
+    return this.moveSubtree(partId, dx, dy, dz);
+  }
   /** Turns a part and its subtree about its own axis (surface parts: about the parent's axis) by `ang` radians. */
   rotateSubtree(partId, ang) {
     return this._eachMember(partId, (m, sub, turn, mirrored) => {
