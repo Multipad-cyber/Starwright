@@ -142,6 +142,25 @@ export class Craft {
     if (p.flip) f = 1 - f;
     return d.rBottom + (d.rTop - d.rBottom) * f;
   }
+  /**
+   * How far the surface of a stack part leans in from vertical, as the pitch that lays a surface part flush on it
+   * (radians, see "part orientation"): positive where the part narrows upward (a capsule's cone), 0 on a cylinder
+   * and on anything that is not a stack part.
+   */
+  surfaceSlope(part) {
+    const p = this.getPart(part);
+    if (!p) return 0;
+    const d = partDef(p.type);
+    if (!d.attach.stack || !(d.h > 0)) return 0;
+    const a = Math.atan2((d.rBottom || 0) - (d.rTop || 0), d.h);
+    return p.flip ? -a : a;
+  }
+  /** The slope a single surface part takes on when it is mounted on `targetId` (see surfaceSlope); 0 for stack parts. */
+  mountSlope(type, targetId) {
+    let d;
+    try { d = partDef(type); } catch { return 0; }
+    return d.attach.stack ? 0 : this.surfaceSlope(targetId);
+  }
   bounds() {
     let minY = Infinity, maxY = -Infinity, maxR = 0;
     for (const p of this.parts) {
@@ -279,14 +298,17 @@ export class Craft {
     const dy = Math.min(td.h / 2, Math.max(-td.h / 2, y - target.pos.y));   // height relative to the target centre
     const rel = angle - target.rot;                                          // angle relative to the target's yaw
     const created = [];
-    const pitch = opts && Number.isFinite(opts.pitch) ? opts.pitch : 0, half = d.rw / 2;
+    const tilt = opts && Number.isFinite(opts.pitch) ? opts.pitch : 0, half = d.rw / 2;
     for (const t of group) {
       const py = t.pos.y + dy;
       const surf = this.radiusAt(t, py);
+      // lie flush on a tapered surface: the given pitch is a tilt on top of the surface's own slope
+      const pitch = wrapPi(tilt + this.mountSlope(type, t.id));
+      const o2 = { ...(opts || {}), pitch };
       for (let k = 0; k < n; k++) {
         const a = t.rot + rel + k * TAU / n;
         const o = outward(a), dist = surf + half * Math.cos(pitch);
-        created.push(this._add(type, { x: t.pos.x + o.x * dist, y: py + half * Math.sin(pitch), z: t.pos.z + o.z * dist }, a, t.id, 'radial', sym, opts));
+        created.push(this._add(type, { x: t.pos.x + o.x * dist, y: py + half * Math.sin(pitch), z: t.pos.z + o.z * dist }, a, t.id, 'radial', sym, o2));
       }
     }
     return this._afterAdd(created);
@@ -351,6 +373,12 @@ export class Craft {
       const rel = yawXZ(q.pos.x - p.pos.x, q.pos.z - p.pos.z, -p.rot);
       const o = { ...q, id: i + 1, pos: { x: rel.x, y: q.pos.y - p.pos.y, z: rel.z }, rot: wrapPi(q.rot - p.rot),
         parent: i === 0 ? null : ids.get(q.parent), node: i === 0 ? 'root' : q.node, sym: q.sym && symCount.get(q.sym) > 1 && i > 0 ? q.sym : 0 };
+      if (i === 0) {
+        // a lone surface part on a tapered surface holds its tilt relative to that surface, so it lies flush again
+        // wherever it is put back. One standing straight out (placed before parts followed the slope) is taken as flush.
+        const slope = sub.length === 1 && p.node === 'radial' && p.parent !== null ? this.mountSlope(p.type, p.parent) : 0;
+        if (slope && o.pitch) { const t = wrapPi(o.pitch - slope); if (Math.abs(t) > 1e-9) o.pitch = t; else delete o.pitch; }
+      }
       const st = this.stageOf(q.id);
       if (st >= 0) o._stage = st; else delete o._stage;
       if (acts.has(q.id)) o._actions = acts.get(q.id); else delete o._actions;
@@ -404,7 +432,7 @@ export class Craft {
           parent: i === 0 ? (spec.parentId ?? null) : ids.get(p.parent), node: i === 0 ? (spec.node || 'root') : p.node, sym: symFor(p, i) };
         delete part._stage; delete part._actions; delete part.flip; delete part.pitch; delete part.roll;
         if (p.flip) part.flip = true;
-        if (p.pitch) part.pitch = p.pitch;
+        if (where[i].pitch) part.pitch = where[i].pitch;
         if (where[i].roll) part.roll = where[i].roll;
         this.parts.push(part); created.push(part);
         staged.push(p._stage);
@@ -1018,12 +1046,14 @@ function memberTransform(a, b, pair = true) {
   const cx = ((1 - c) * bx + s * bz) / det, cz = (-s * bx + (1 - c) * bz) / det;
   return xfRot(cx, cz, d, b.pos.y - a.pos.y);
 }
-/** Craft-space layout of one copy of an assembly: [{ x, y, z, rot, roll }] per assembly part, in assembly order.
- *  A mirrored copy keeps each part's pitch and reverses its roll. */
+/** Craft-space layout of one copy of an assembly: [{ x, y, z, rot, pitch, roll }] per assembly part, in assembly order.
+ *  A mirrored copy keeps each part's pitch and reverses its roll. `spec.slope` (a lone surface part on a tapered
+ *  surface) is added to the root's pitch so it lies flush. */
 export function assemblyLayout(asm, spec) {
-  return asm.parts.map(p => {
+  return asm.parts.map((p, i) => {
     const v = yawXZ(p.pos.x, spec.mirror ? -p.pos.z : p.pos.z, spec.yaw);
-    return { x: spec.x + v.x, y: spec.y + p.pos.y, z: spec.z + v.z, rot: wrapPi(spec.yaw + (spec.mirror ? -p.rot : p.rot)), roll: spec.mirror ? -(p.roll || 0) : (p.roll || 0) };
+    const pitch = i === 0 && spec.slope ? wrapPi((p.pitch || 0) + spec.slope) : (p.pitch || 0);
+    return { x: spec.x + v.x, y: spec.y + p.pos.y, z: spec.z + v.z, rot: wrapPi(spec.yaw + (spec.mirror ? -p.rot : p.rot)), pitch: Math.abs(pitch) > 1e-9 ? pitch : 0, roll: spec.mirror ? -(p.roll || 0) : (p.roll || 0) };
   });
 }
 /** Turns a whole assembly end for end about its root (rotation by π about the root's X axis): every part's
