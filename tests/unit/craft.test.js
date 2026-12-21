@@ -92,8 +92,10 @@ test('radiusAt interpolates tapered parts; radial attach uses it', () => {
   const y = 0.275, a = 0.7;                             // three quarters of the way up
   const r = 0.625 + (0.32 - 0.625) * 0.75;
   const [th] = c.attachRadial('sci_thermo', pod.id, y, a);
-  const d = r + 0.12 / 2;
-  near(th.pos.x, Math.cos(a) * d); near(th.pos.z, -Math.sin(a) * d); near(th.pos.y, y);
+  // it lies flush on the cone: pitched by the cone's half-angle, its centre half its width out along the surface normal
+  const slope = Math.atan2(0.625 - 0.32, 1.1), d = r + 0.12 / 2 * Math.cos(slope);
+  near(th.pitch, slope);
+  near(th.pos.x, Math.cos(a) * d); near(th.pos.z, -Math.sin(a) * d); near(th.pos.y, y + 0.12 / 2 * Math.sin(slope));
   assert.equal(th.rot, a); assert.equal(th.node, 'radial'); assert.equal(th.parent, pod.id); assert.equal(th.sym, 0);
   // straight tank
   const [tank] = c.attachStack('tank_m200', pod.id, 'bottom');
@@ -542,6 +544,7 @@ test('stock crafts meet their requirements', () => {
 // ------------------------------------------------------------------ round 2: orientation, assemblies, design metadata
 import { partQuat, partAxis, isTilted, flipAssembly, assemblyLayout, closedNode } from '../../js/core/craft.js';
 import { partActions } from '../../js/core/vessel.js';
+import { surfaceSpec } from '../../js/ui/builder/asm.js';
 
 test('parts without flip / pitch / roll keep their old JSON shape and point straight up', () => {
   const { c, eng } = simpleRocket();
@@ -724,4 +727,37 @@ test('flipAssembly turns an assembly end for end and twice is the identity', () 
   near(lay[0].x, 1); near(lay[0].y, 2);
   const fin = orig.parts.findIndex(p => p.type === 'fin');
   near(lay[fin].roll, -0.1); near(lay[fin].z, 3 - orig.parts[fin].pos.z);
+});
+
+test('surface parts lie flush on a tapered part: placing, picking up and putting back keep them flush', () => {
+  const c = new Craft();
+  const [pod] = c.setRoot('pod_acorn');                 // narrows upward: h 1.1, rBottom .625, rTop .32
+  const slope = Math.atan2(0.625 - 0.32, 1.1);
+  near(c.surfaceSlope(pod), slope);
+  const [tank] = c.attachStack('tank_m200', pod.id, 'bottom');
+  assert.equal(c.surfaceSlope(tank), 0, 'a cylinder has no slope');
+  assert.equal(c.mountSlope('tank_m100', pod.id), 0, 'stack parts mounted on the side stay upright');
+  // the builder's spec and the placed part agree, and the held part keeps no slope of its own
+  const one = new Craft(); const [base] = one.setRoot('tank_m200');
+  const asm = one.assemblyOf(one.attachRadial('sci_thermo', base.id, 0, 0)[0].id);   // as the catalogue hands it out
+  const spec = surfaceSpec(c, asm, pod.id, 0.2, 0.4);
+  near(spec.slope, slope);
+  const [th] = c.attachAssembly(asm, [spec]);
+  near(th.pitch, slope);
+  const ref = c.attachRadial('sci_thermo', pod.id, 0.2, 0.4)[0];
+  near(th.pos.x, ref.pos.x); near(th.pos.y, ref.pos.y); near(th.pos.z, ref.pos.z); near(ref.pitch, slope);
+  // picked up it holds no tilt; tilted by hand the tilt comes on top of the slope and survives a round trip
+  assert.equal(c.assemblyOf(th.id).parts[0].pitch, undefined);
+  c.tiltPart(th.id, 0.2, 0);
+  near(th.pitch, slope + 0.2);
+  const held = c.detachSubtree(th.id).asm;
+  near(held.parts[0].pitch, 0.2);
+  const [back] = c.attachAssembly(held, [surfaceSpec(c, held, pod.id, 0.2, 0.4)]);
+  near(back.pitch, slope + 0.2);
+  // a part placed before parts followed the slope (standing straight out) is taken as flush when picked up
+  back.pitch = 0; delete back.pitch;
+  assert.equal(c.assemblyOf(back.id).parts[0].pitch, undefined);
+  // a pod on end for end slopes the other way
+  const f = new Craft(); const [r] = f.setRoot('tank_m200'); const [up] = f.attachStack('pod_acorn', r.id, 'bottom', { flip: true });
+  near(f.surfaceSlope(up), -slope);
 });
