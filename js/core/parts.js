@@ -837,6 +837,18 @@ const defs = [
 ];
 
 const DEFAULT_DRAG = { top: 0.9, bottom: 0.9, side: 0.5 };
+/** Height of a capsule's straight skirt (bottom) and neck (top) around its cone; the model is drawn from these. */
+export function capsuleBands(h) { return { skirt: Math.min(0.2, Math.max(0.05, h * 0.09)), neck: Math.min(0.24, Math.max(0.06, h * 0.1)) }; }
+/**
+ * The outline of a stack part's side as its model draws it, for parts where a straight taper from rBottom to rTop
+ * would be wrong: [[y, r], ...] from bottom to top in the part's own frame (y −h/2 … h/2, unflipped), straight between
+ * points. A capsule is a cylinder skirt, a cone, then a cylinder neck. null: a straight taper over the whole height.
+ */
+export function surfaceProfile(def) {
+  if (!def || def.shape !== 'capsule' || def.variant === 'can' || def.variant === 'ogive' || !(def.h > 0)) return null;
+  const { skirt, neck } = capsuleBands(def.h), y0 = -def.h / 2, y1 = def.h / 2;
+  return [[y0, def.rBottom], [y0 + skirt, def.rBottom], [y1 - neck, def.rTop], [y1, def.rTop]];
+}
 /** Totals of the rings `lit` (indices) of a cluster engine: { n, thrust (kN, vacuum), ispVac, ispAtm, gimbal (degrees,
  *  weighted by thrust: the steering the whole cluster gets from the rings that swivel) }. */
 export function ringTotals(engine, lit) {

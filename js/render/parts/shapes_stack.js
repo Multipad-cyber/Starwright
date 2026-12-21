@@ -2,6 +2,7 @@
 import * as THREE from '../../lib/three.module.min.js';
 import { PB, P, TAU, M, Mrad, mul, sub, flange, endCap, rib, porthole, windowPane, handrail, raceway, stringers } from './geo.js';
 import { steelTank, ogivePod, STEEL, STEEL_DK } from './shapes_shearwater.js';
+import { capsuleBands } from '../../core/parts.js';
 
 const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
 export const DORSAL = Math.PI / 2;   // plane parts: the canopy / roof side faces +Z
@@ -135,7 +136,7 @@ export function capsule(def, g, pb) {
   const { h, variant } = def, rT = def.rTop, rB = def.rBottom, y0 = -h / 2, y1 = h / 2;
   if (variant === 'can') return landerCan(def, g, pb);
   if (variant === 'ogive') return ogivePod(def, g, pb);
-  const skirt = clamp(h * 0.09, 0.05, 0.2), neck = clamp(h * 0.1, 0.06, 0.24);
+  const { skirt, neck } = capsuleBands(h);     // shared with the craft model, which lays surface parts on this cone
   const ya = y0 + skirt, yb = y1 - neck, slope = (rT - rB) / (yb - ya);
   const rAt = y => rB + slope * (clamp(y, ya, yb) - ya);
   const sm = rB < 0.4, crew = def.crew || 1, xl = variant === 'deck';

@@ -81,19 +81,32 @@ test('topOnly parts only go on top, and nothing stacks on them', () => {
   assert.deepEqual(c.attachRadial('fin', chute.id, chute.pos.y, 0), []);  // chute has no attach surface
 });
 
-test('radiusAt interpolates tapered parts; radial attach uses it', () => {
+// The Acorn capsule as its model draws it: a straight skirt (radius .625) up to y −.451, a cone, a straight neck
+// (radius .32) from y .44 (h 1.1, centre at y 0). See surfaceProfile in parts.js.
+const ACORN = { ya: -0.55 + 0.099, yb: 0.55 - 0.11 };
+const acornR = y => 0.625 + (0.32 - 0.625) * (Math.min(ACORN.yb, Math.max(ACORN.ya, y)) - ACORN.ya) / (ACORN.yb - ACORN.ya);
+const ACORN_SLOPE = Math.atan2(0.625 - 0.32, ACORN.yb - ACORN.ya);
+
+test('radiusAt follows the side of tapered parts as drawn; radial attach uses it', () => {
   const c = new Craft();
   const [pod] = c.setRoot('pod_acorn');                 // h 1.1, rBottom .625, rTop .32
   near(c.radiusAt(pod, -0.55), 0.625);
   near(c.radiusAt(pod, 0.55), 0.32);
-  near(c.radiusAt(pod, 0), (0.625 + 0.32) / 2);
+  near(c.radiusAt(pod, -0.5), 0.625, 1e-12, 'the skirt is straight');
+  near(c.radiusAt(pod, 0.5), 0.32, 1e-12, 'so is the neck');
+  near(c.radiusAt(pod, 0), acornR(0));
   near(c.radiusAt(pod, 5), 0.32);                       // clamped
   near(c.radiusAt(pod, -5), 0.625);
-  const y = 0.275, a = 0.7;                             // three quarters of the way up
-  const r = 0.625 + (0.32 - 0.625) * 0.75;
+  near(c.surfaceSlope(pod, -0.5), 0); near(c.surfaceSlope(pod, 0.5), 0); near(c.surfaceSlope(pod, 0), ACORN_SLOPE);
+  // a part without a profile (an adapter) is one straight taper
+  const n = new Craft(); const [ad] = n.setRoot('adapter_lm'); const nd = partDef('adapter_lm');
+  near(n.radiusAt(ad, 0), (nd.rBottom + nd.rTop) / 2);
+  near(n.surfaceSlope(ad, 0), Math.atan2(nd.rBottom - nd.rTop, nd.h));
+  const y = 0.275, a = 0.7;                             // high on the cone
+  const r = acornR(y);
   const [th] = c.attachRadial('sci_thermo', pod.id, y, a);
   // it lies flush on the cone: pitched by the cone's half-angle, its centre half its width out along the surface normal
-  const slope = Math.atan2(0.625 - 0.32, 1.1), d = r + 0.12 / 2 * Math.cos(slope);
+  const slope = ACORN_SLOPE, d = r + 0.12 / 2 * Math.cos(slope);
   near(th.pitch, slope);
   near(th.pos.x, Math.cos(a) * d); near(th.pos.z, -Math.sin(a) * d); near(th.pos.y, y + 0.12 / 2 * Math.sin(slope));
   assert.equal(th.rot, a); assert.equal(th.node, 'radial'); assert.equal(th.parent, pod.id); assert.equal(th.sym, 0);
@@ -732,7 +745,7 @@ test('flipAssembly turns an assembly end for end and twice is the identity', () 
 test('surface parts lie flush on a tapered part: placing, picking up and putting back keep them flush', () => {
   const c = new Craft();
   const [pod] = c.setRoot('pod_acorn');                 // narrows upward: h 1.1, rBottom .625, rTop .32
-  const slope = Math.atan2(0.625 - 0.32, 1.1);
+  const slope = ACORN_SLOPE;
   near(c.surfaceSlope(pod), slope);
   const [tank] = c.attachStack('tank_m200', pod.id, 'bottom');
   assert.equal(c.surfaceSlope(tank), 0, 'a cylinder has no slope');
@@ -765,8 +778,8 @@ test('surface parts lie flush on a tapered part: placing, picking up and putting
 test('the move tool slides a surface part along a cone: it stays on the surface and stays flush', () => {
   const c = new Craft();
   const [pod] = c.setRoot('pod_acorn');                 // narrows upward: h 1.1, rBottom .625, rTop .32 (centre at y 0)
-  const slope = Math.atan2(0.625 - 0.32, 1.1), half = 0.12 / 2;
-  const surf = y => 0.625 + (0.32 - 0.625) * ((y + 0.55) / 1.1);
+  const slope = ACORN_SLOPE, half = 0.12 / 2;
+  const surf = acornR;
   const parts = c.attachRadial('sci_thermo', pod.id, -0.2, 0.7, 3);   // three copies round the cone
   const th = parts[0];
   const axisDist = p => Math.hypot(p.pos.x - pod.pos.x, p.pos.z - pod.pos.z);
@@ -790,6 +803,17 @@ test('the move tool slides a surface part along a cone: it stays on the surface 
   const off = axisDist(th) - surf(-0.2);
   c.slideSubtree(th.id, 0.2);
   near(axisDist(th) - surf(0), off, 1e-9);
+  // off the cone onto the straight skirt: it stands straight out there, keeping a tilt of its own, and comes back
+  const k = new Craft(); const [pk] = k.setRoot('pod_acorn');
+  const [g] = k.attachRadial('sci_baro', pk.id, -0.2, 0.3);
+  k.tiltPart(g.id, 0.1, 0);
+  near(g.pitch, slope + 0.1);
+  const dist = q => Math.hypot(q.pos.x, q.pos.z) - half * Math.cos(q.pitch || 0);   // the mount point's distance from the axis
+  k.slideSubtree(g.id, -0.3);
+  near(mountY(g), -0.5, 1e-12); near(g.pitch, 0.1, 1e-12, 'the skirt is straight: only the hand tilt is left');
+  near(dist(g), 0.625, 1e-12, 'on the skirt');
+  k.slideSubtree(g.id, 0.3);
+  near(mountY(g), -0.2, 1e-12); near(g.pitch, slope + 0.1, 1e-12); near(dist(g), surf(-0.2), 1e-12);
   // on a cylinder it is a plain vertical move
   const t = new Craft(); const [tank] = t.setRoot('tank_m200');
   const [s] = t.attachRadial('sci_thermo', tank.id, 0, 1.1);

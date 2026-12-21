@@ -11,7 +11,7 @@
 //  - outward(a) = (cos a, 0, -sin a)
 //  - stats(): `twr` is thrust / (startMass * body.surfaceG). For the FIRST stage that produces thrust it uses
 //    sea-level thrust (liftoff); for every later stage it uses vacuum thrust. `twrVac` / `twrAtm` give both.
-import { partDef, currentPartId, engineThrust, engineIsp, G0, PARTS, PROP_MIX, wantsInterstage, interstageMass } from './parts.js';
+import { partDef, surfaceProfile, currentPartId, engineThrust, engineIsp, G0, PARTS, PROP_MIX, wantsInterstage, interstageMass } from './parts.js';
 import { partActions, ACTION_GROUPS, liftArea, liftSlope } from './vessel.js';
 
 const TAU = Math.PI * 2;
@@ -132,35 +132,55 @@ export class Craft {
   }
 
   // ------------------------------------------------------------------ geometry
-  /** Surface radius of a stack part at craft-space height y (clamped to the part's extent). */
+  /**
+   * The segment of a stack part's side outline (see surfaceProfile in parts.js) at craft-space height y, clamped to
+   * the part: { f, r0, r1, dy } with f 0…1 along a segment that runs from radius r0 to r1 over dy, all in the part's
+   * own unflipped frame. Without a profile the side is one straight taper from rBottom to rTop.
+   */
+  _sideAt(p, y) {
+    const d = partDef(p.type);
+    let ly = Math.min(d.h / 2, Math.max(-d.h / 2, y - p.pos.y));
+    if (p.flip) ly = -ly;
+    const pts = surfaceProfile(d) || [[-d.h / 2, d.rBottom], [d.h / 2, d.rTop]];
+    let i = 0;
+    while (i < pts.length - 2 && ly > pts[i + 1][0]) i++;
+    const [ya, r0] = pts[i], [yb, r1] = pts[i + 1], dy = yb - ya;
+    return { f: dy > 0 ? (ly - ya) / dy : 0, r0, r1, dy };
+  }
+  /** Surface radius of a stack part at craft-space height y (clamped to the part's extent), as its model draws it. */
   radiusAt(part, y) {
     const p = this.getPart(part);
     if (!p) return 0;
     const d = partDef(p.type);
     if (!d.attach.stack) return (d.rw || 0) / 2;
-    let f = Math.min(1, Math.max(0, (y - (p.pos.y - d.h / 2)) / d.h));
-    if (p.flip) f = 1 - f;
-    return d.rBottom + (d.rTop - d.rBottom) * f;
+    const s = this._sideAt(p, y);
+    return s.r0 + (s.r1 - s.r0) * s.f;
   }
   /**
-   * How far the surface of a stack part leans in from vertical, as the pitch that lays a surface part flush on it
-   * (radians, see "part orientation"): positive where the part narrows upward (a capsule's cone), 0 on a cylinder
-   * and on anything that is not a stack part.
+   * How far the surface of a stack part leans in from vertical at craft-space height y, as the pitch that lays a
+   * surface part flush on it (radians, see "part orientation"): positive where the part narrows upward (a capsule's
+   * cone), 0 on a cylinder, on a capsule's skirt and neck, and on anything that is not a stack part. y defaults to
+   * the part's middle.
    */
-  surfaceSlope(part) {
+  surfaceSlope(part, y) {
     const p = this.getPart(part);
     if (!p) return 0;
     const d = partDef(p.type);
     if (!d.attach.stack || !(d.h > 0)) return 0;
-    const a = Math.atan2((d.rBottom || 0) - (d.rTop || 0), d.h);
+    const s = this._sideAt(p, Number.isFinite(y) ? y : p.pos.y);
+    if (!(s.dy > 0) || s.r0 === s.r1) return 0;
+    const a = Math.atan2(s.r0 - s.r1, s.dy);
     return p.flip ? -a : a;
   }
-  /** The slope a single surface part takes on when it is mounted on `targetId` (see surfaceSlope); 0 for stack parts. */
-  mountSlope(type, targetId) {
+  /** The slope a single surface part takes on when it is mounted on `targetId` at craft-space height y (see
+   *  surfaceSlope); 0 for stack parts. */
+  mountSlope(type, targetId, y) {
     let d;
     try { d = partDef(type); } catch { return 0; }
-    return d.attach.stack ? 0 : this.surfaceSlope(targetId);
+    return d.attach.stack ? 0 : this.surfaceSlope(targetId, y);
   }
+  /** Craft-space height of a surface part's mount point (the middle of its mount face, which lies on the surface). */
+  mountY(p) { return p.pos.y - ((partDef(p.type).rw || 0) / 2) * Math.sin(p.pitch || 0); }
   bounds() {
     let minY = Infinity, maxY = -Infinity, maxR = 0;
     for (const p of this.parts) {
@@ -303,7 +323,7 @@ export class Craft {
       const py = t.pos.y + dy;
       const surf = this.radiusAt(t, py);
       // lie flush on a tapered surface: the given pitch is a tilt on top of the surface's own slope
-      const pitch = wrapPi(tilt + this.mountSlope(type, t.id));
+      const pitch = wrapPi(tilt + this.mountSlope(type, t.id, py));
       const o2 = { ...(opts || {}), pitch };
       for (let k = 0; k < n; k++) {
         const a = t.rot + rel + k * TAU / n;
@@ -376,7 +396,7 @@ export class Craft {
       if (i === 0) {
         // a lone surface part on a tapered surface holds its tilt relative to that surface, so it lies flush again
         // wherever it is put back. One standing straight out (placed before parts followed the slope) is taken as flush.
-        const slope = sub.length === 1 && p.node === 'radial' && p.parent !== null ? this.mountSlope(p.type, p.parent) : 0;
+        const slope = sub.length === 1 && p.node === 'radial' && p.parent !== null ? this.mountSlope(p.type, p.parent, this.mountY(p)) : 0;
         if (slope && o.pitch) { const t = wrapPi(o.pitch - slope); if (Math.abs(t) > 1e-9) o.pitch = t; else delete o.pitch; }
       }
       const st = this.stageOf(q.id);
@@ -506,28 +526,40 @@ export class Craft {
   }
   /**
    * Slides a part and its subtree up or down by `dy` (the move tool's vertical arrow). A part mounted on the side of
-   * a tapered stack part (a capsule's cone) follows that surface: it moves in or out by the change of the surface
-   * radius at its mount point, so it stays on the cone instead of floating off it or sinking in. Its tilt needs no
-   * change: one stack part has one slope, so a part that lay flush still does. Anywhere else (a cylinder, a stack
-   * part) it is a plain vertical move. Sliding back by −dy undoes it exactly.
+   * a tapered stack part (a capsule's cone) follows that surface: its mount point moves in or out with the surface
+   * radius, along the line from the axis through it (a sideways offset is kept), so it stays on the cone instead of
+   * floating off it or sinking in. A lone surface part also takes on the slope where it arrives (from the cone onto a
+   * capsule's straight skirt, say), keeping any tilt of its own; one with parts hanging off it keeps its pitch, as
+   * with the tilt tool. Symmetric counterparts do the same in their own frames. Anywhere else (a cylinder, a stack
+   * part) it is a plain vertical move. Sliding back by −dy undoes it.
    */
   slideSubtree(partId, dy) {
     const p = this.getPart(partId);
     if (!p) return false;
     const parent = p.node === 'radial' && p.parent !== null ? this.getPart(p.parent) : null;
-    let dx = 0, dz = 0;
-    if (parent && partDef(parent.type).attach.stack) {
-      const half = (partDef(p.type).rw || 0) / 2, my = p.pos.y - half * Math.sin(p.pitch || 0);   // the mount point's height
-      const dr = this.radiusAt(parent, my + dy) - this.radiusAt(parent, my);
-      if (dr) {
-        // outward from the parent's axis through the part (it may have been offset sideways), else along its yaw
-        let ux = p.pos.x - parent.pos.x, uz = p.pos.z - parent.pos.z;
-        const l = Math.hypot(ux, uz);
-        if (l > 1e-9) { ux /= l; uz /= l; } else ({ x: ux, z: uz } = outward(p.rot));
-        dx = ux * dr; dz = uz * dr;
-      }
+    if (!parent || !partDef(parent.type).attach.stack) return this.moveSubtree(partId, 0, dy, 0);
+    const group = this.symmetryGroup(p);
+    const follow = !partDef(p.type).attach.stack && !group.some(m => this.children(m).length);
+    for (const m of group) {
+      const base = m.parent !== null ? this.getPart(m.parent) : null;
+      const sub = this.subtree(m);
+      if (!base) { for (const q of sub) q.pos.y += dy; continue; }
+      const half = (partDef(m.type).rw || 0) / 2, o = outward(m.rot), p0 = m.pitch || 0;
+      const my0 = m.pos.y - half * Math.sin(p0), my1 = my0 + dy;           // the mount point's height, before and after
+      // outward from the axis through the mount point (it may have been offset sideways), else along the part's yaw
+      const mx = m.pos.x - o.x * half * Math.cos(p0), mz = m.pos.z - o.z * half * Math.cos(p0);
+      let ux = mx - base.pos.x, uz = mz - base.pos.z;
+      const l = Math.hypot(ux, uz);
+      if (l > 1e-9) { ux /= l; uz /= l; } else { ux = o.x; uz = o.z; }
+      const dr = this.radiusAt(base, my1) - this.radiusAt(base, my0);
+      const p1 = follow ? wrapPi(p0 + this.surfaceSlope(base, my1) - this.surfaceSlope(base, my0)) : p0;
+      // where the part's centre goes: the mount point moves, and a new pitch swings the centre about it
+      const dx = ux * dr + o.x * half * (Math.cos(p1) - Math.cos(p0)), dz = uz * dr + o.z * half * (Math.cos(p1) - Math.cos(p0));
+      const ddy = dy + half * (Math.sin(p1) - Math.sin(p0));
+      for (const q of sub) { q.pos.x += dx; q.pos.y += ddy; q.pos.z += dz; }
+      if (p1 !== p0) { if (Math.abs(p1) > 1e-9) m.pitch = p1; else delete m.pitch; }
     }
-    return this.moveSubtree(partId, dx, dy, dz);
+    return true;
   }
   /** Turns a part and its subtree about its own axis (surface parts: about the parent's axis) by `ang` radians. */
   rotateSubtree(partId, ang) {

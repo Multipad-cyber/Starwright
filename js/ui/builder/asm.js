@@ -116,7 +116,7 @@ export function surfaceSpec(craft, asm, targetId, y, angle) {
   const t = craft.getPart(targetId), td = partDef(t.type), d = asmDef(asm);
   const py = Math.min(t.pos.y + td.h / 2, Math.max(t.pos.y - td.h / 2, y));
   // a lone surface part lies flush on a tapered surface (a capsule's cone): its own tilt comes on top of the slope
-  const slope = asm.parts.length === 1 ? craft.mountSlope(asm.parts[0].type, t.id) : 0;
+  const slope = asm.parts.length === 1 ? craft.mountSlope(asm.parts[0].type, t.id, py) : 0;
   const pitch = (asm.parts[0].pitch || 0) + slope, half = radialW(d) / 2;
   const o = outward(angle), dist = craft.radiusAt(t, py) + half * Math.cos(pitch);
   const spec = { parentId: t.id, node: 'radial', x: t.pos.x + o.x * dist, y: py + half * Math.sin(pitch), z: t.pos.z + o.z * dist, yaw: wrapPi(angle), mirror: false };

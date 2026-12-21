@@ -35,6 +35,8 @@ const REPO_URL = 'https://github.com/jsmith0475/Starwright';
 export const RECENT_DAYS = 6;
 
 export const RELEASES = [
+  { id: 'capsule-cone-fit', date: '2026-12-21', title: 'A snug fit on capsules, and a whole Pressure Gauge',
+    text: 'Parts on a capsule now lie at the angle of its cone as drawn (they were a few degrees too upright), stand straight on its skirt and neck, and turn to match when you slide them from one onto the other. The Pressure Gauge\'s dial is joined to its mounting plate again instead of floating in front of it.' },
   { id: 'surface-parts-flush', date: '2026-12-21', title: 'Parts lie flush on a capsule\'s cone',
     text: 'A part put on a tapered surface, such as the cone of a capsule, used to stand straight out. It now lies flush, and keeps any tilt you give it on top of that. Dragging it up or down with the move tool slides it along the cone, so it stays on the surface.' },
   { id: 'bug-hunt-fixes-3', date: '2026-12-05', title: 'Antenna range counts',
